@@ -35,6 +35,12 @@ class DummyMinioStore:
     def list_objects(self, prefix: str):
         return []
 
+    def exists(self, object_key: str) -> bool:
+        return False
+
+    def delete_prefix(self, prefix: str) -> int:
+        return 0
+
 
 def test_artifact_manager_uses_gcs_backed_minio_storage_by_default(tmp_path):
     with patch("src.store.artifact_manager.MinioStore", return_value=DummyMinioStore()):
