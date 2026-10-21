@@ -45,6 +45,7 @@ the backend/worker/pipeline pieces fit together, and how to contribute safely.
    :caption: Contributing
 
    contributing/testing
+   contributing/ci
    contributing/development-workflow
 
 .. toctree::
