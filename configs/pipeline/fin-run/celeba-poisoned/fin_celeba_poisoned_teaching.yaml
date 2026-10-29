@@ -28,8 +28,3 @@ pipeline:
       - deploy_noop
       - deploy_explainshap_celeba
       - deploy_dataset_inference
-
-# in_noop_celeba combos run in fin_celeba_poisoned_noop.yaml
-combinations:
-  exclude:
-    - during_training: in_noop_celeba
