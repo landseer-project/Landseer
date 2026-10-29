@@ -81,7 +81,7 @@ evaluators:
   fingerprinting:
     name: fingerprinting
     container:
-      image: ghcr.io/landseer-project/evals/fingerprinting:v4
+      image: ghcr.io/landseer-project/evals/fingerprinting:v5
       command: ""
     required_artifacts: 
       - fingerprinting 
