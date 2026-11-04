@@ -152,7 +152,7 @@ tools:
     defense_stage: during_training
     is_baseline: false
     container:
-      image: ghcr.io/landseer-project/in_trades:v3
+      image: ghcr.io/landseer-project/in_trades:v4
       command: python3 main.py
       runtime: null
 
@@ -170,7 +170,8 @@ tools:
     defense_stage: during_training
     is_baseline: false
     container:
-      image: ghcr.io/landseer-project/in_fair:v7
+      # image: ghcr.io/landseer-project/in_fair:v8
+      image: ghcr.io/landseer-project/in_fair:v10 #checking new split and trigger sketches
       command: python3 main.py
       runtime: null
 
@@ -374,7 +375,7 @@ tools:
     defense_stage: deployment
     is_baseline: false
     container:
-      image: ghcr.io/landseer-project/deploy_explainshap:v2
+      image: ghcr.io/landseer-project/deploy_explainshap:v4
       command: python3 main.py
       runtime: null
 
