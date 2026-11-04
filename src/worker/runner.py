@@ -493,62 +493,72 @@ class DockerRunner:
                 except Exception:
                     pass
 
-        try:
-            proc = subprocess.Popen(
-                docker_cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                shell=False,
-                bufsize=1,  # line-buffered
-            )
-            t_stdout = threading.Thread(target=read_pipe, args=(proc.stdout, stdout_chunks, "stdout"))
-            t_stderr = threading.Thread(target=read_pipe, args=(proc.stderr, stderr_chunks, "stderr"))
-            t_stdout.daemon = True
-            t_stderr.daemon = True
-            t_stdout.start()
-            t_stderr.start()
+        for attempt in range(1, 4):
+            stdout_chunks.clear()
+            stderr_chunks.clear()
+            try:
+                proc = subprocess.Popen(
+                    docker_cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    shell=False,
+                    bufsize=1,  # line-buffered
+                )
+                t_stdout = threading.Thread(target=read_pipe, args=(proc.stdout, stdout_chunks, "stdout"))
+                t_stderr = threading.Thread(target=read_pipe, args=(proc.stderr, stderr_chunks, "stderr"))
+                t_stdout.daemon = True
+                t_stderr.daemon = True
+                t_stdout.start()
+                t_stderr.start()
 
-            start = time.monotonic()
-            while proc.poll() is None:
-                elapsed = time.monotonic() - start
-                if self.timeout > 0 and elapsed >= self.timeout:
-                    proc.kill()
-                    proc.wait()
-                    t_stdout.join(timeout=2.0)
-                    t_stderr.join(timeout=2.0)
-                    logger.error(f"Container execution timed out after {self.timeout}s")
-                    logs = "".join(stdout_chunks) + "".join(stderr_chunks)
-                    return -1, f"Timeout after {self.timeout} seconds", cmd_str
-                time.sleep(1)
-            t_stdout.join(timeout=5.0)
-            t_stderr.join(timeout=5.0)
-            logs = "".join(stdout_chunks) + "".join(stderr_chunks)
-            returncode = proc.returncode
+                start = time.monotonic()
+                while proc.poll() is None:
+                    elapsed = time.monotonic() - start
+                    if self.timeout > 0 and elapsed >= self.timeout:
+                        proc.kill()
+                        proc.wait()
+                        t_stdout.join(timeout=2.0)
+                        t_stderr.join(timeout=2.0)
+                        logger.error(f"Container execution timed out after {self.timeout}s")
+                        logs = "".join(stdout_chunks) + "".join(stderr_chunks)
+                        return -1, f"Timeout after {self.timeout} seconds", cmd_str
+                    time.sleep(1)
+                t_stdout.join(timeout=5.0)
+                t_stderr.join(timeout=5.0)
+                logs = "".join(stdout_chunks) + "".join(stderr_chunks)
+                returncode = proc.returncode
 
-            # Check for GPU-related errors and provide helpful diagnostics
-            if returncode != 0 and self.gpu_id is not None:
-                error_lower = logs.lower()
-                if "no cuda gpus are available" in error_lower or ("cuda" in error_lower and "not available" in error_lower):
-                    logger.error(
-                        f"❌ GPU ACCESS FAILED in container!\n"
-                        f"   GPU ID: {self.gpu_id}\n"
-                        f"   Runtime: nvidia\n"
-                        f"   NVIDIA_VISIBLE_DEVICES: {self.gpu_id}\n"
-                        f"   CUDA_VISIBLE_DEVICES: {self.gpu_id}\n"
-                        f"   Docker Command: {cmd_str[:300]}...\n"
-                        f"   This may indicate:\n"
-                        f"   1. nvidia-container-runtime not properly installed/configured\n"
-                        f"   2. Docker daemon not configured for GPU access\n"
-                        f"   3. GPU {self.gpu_id} not accessible to Docker\n"
-                        f"   4. nvidia runtime not available (check: docker info | grep -i runtime)\n"
-                        f"   Container output: {logs[:500]}"
-                    )
-            return returncode, logs, cmd_str
+                # Check for GPU-related errors and provide helpful diagnostics
+                if returncode != 0 and self.gpu_id is not None:
+                    error_lower = logs.lower()
+                    if "no cuda gpus are available" in error_lower or ("cuda" in error_lower and "not available" in error_lower):
+                        logger.error(
+                            f"❌ GPU ACCESS FAILED in container!\n"
+                            f"   GPU ID: {self.gpu_id}\n"
+                            f"   Runtime: nvidia\n"
+                            f"   NVIDIA_VISIBLE_DEVICES: {self.gpu_id}\n"
+                            f"   CUDA_VISIBLE_DEVICES: {self.gpu_id}\n"
+                            f"   Docker Command: {cmd_str[:300]}...\n"
+                            f"   This may indicate:\n"
+                            f"   1. nvidia-container-runtime not properly installed/configured\n"
+                            f"   2. Docker daemon not configured for GPU access\n"
+                            f"   3. GPU {self.gpu_id} not accessible to Docker\n"
+                            f"   4. nvidia runtime not available (check: docker info | grep -i runtime)\n"
+                            f"   Container output: {logs[:500]}"
+                        )
+                # Exit 125 = docker failed before the tool started. On simurgh the NVIDIA
+                # container hook intermittently fails to symlink a library ("failed to
+                # create link ... bad file descriptor"); a retry a few seconds later works.
+                if returncode == 125 and attempt < 3 and ("failed to create link" in logs or "OCI runtime create failed" in logs):
+                    logger.warning(f"docker run failed before the tool started (exit 125); retrying ({attempt}/3)")
+                    time.sleep(10 * attempt)
+                    continue
+                return returncode, logs, cmd_str
 
-        except Exception as e:
-            logger.error(f"Container execution failed: {e}")
-            return -1, str(e), cmd_str
+            except Exception as e:
+                logger.error(f"Container execution failed: {e}")
+                return -1, str(e), cmd_str
 
 
 class ApptainerRunner:
@@ -784,11 +794,15 @@ class TaskRunner:
         self._init_container_runner()
         self._last_prune_ts = 0.0
 
-    def _maybe_prune_stale_storage(self) -> None:
-        """Best-effort pruning of stale worker storage to avoid disk quota failures."""
+    def _maybe_prune_stale_storage(self, keep: Optional[str] = None, force: bool = False) -> None:
+        """Best-effort pruning of stale worker storage to avoid disk quota failures.
+
+        ``keep`` names a task dir that must survive (the task being set up);
+        ``force`` skips the rate limit (the worker is low on disk).
+        """
         now = time.time()
         # Run at most once every 10 minutes per worker process.
-        if now - self._last_prune_ts < 600:
+        if not force and now - self._last_prune_ts < 600:
             return
         self._last_prune_ts = now
 
@@ -803,7 +817,7 @@ class TaskRunner:
 
         # Prune stale task directories in workspace.
         for p in self.workspace_dir.iterdir():
-            if not p.is_dir() or not _is_task_dir_name(p.name):
+            if not p.is_dir() or not _is_task_dir_name(p.name) or p.name == keep:
                 continue
             try:
                 st = p.stat()
@@ -811,10 +825,28 @@ class TaskRunner:
                     continue
                 size = self._dir_size_bytes(p)
                 shutil.rmtree(p, ignore_errors=True)
+                if p.exists():
+                    self._remove_as_root(p)
                 reclaimed_workspace += size
                 removed_workspace += 1
             except Exception:
                 continue
+
+    def _remove_as_root(self, path: Path) -> None:
+        """Delete what rmtree left behind: files tool containers wrote as root.
+
+        Workers that don't run as root (simurgh, fabiha, GCP, AWS) cannot delete
+        those, so retention silently kept them until the disk filled.
+        """
+        if self.runtime != "docker":
+            return
+        try:
+            subprocess.run(
+                ["docker", "run", "--rm", "-v", f"{path.parent}:/w", "alpine", "rm", "-rf", f"/w/{path.name}"],
+                capture_output=True, timeout=1800, check=False,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Could not remove root-owned files in {path}: {e}")
 
     @staticmethod
     def _dir_size_bytes(path: Path) -> int:
@@ -861,7 +893,7 @@ class TaskRunner:
         Returns:
             Tuple of (task_dir, input_dir, output_dir)
         """
-        self._maybe_prune_stale_storage()
+        self._maybe_prune_stale_storage(keep=task.id)
         task_dir = self.workspace_dir / task.id
         input_dir = task_dir / "input"
         output_dir = task_dir / "output"

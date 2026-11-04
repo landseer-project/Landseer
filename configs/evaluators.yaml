@@ -54,7 +54,7 @@ evaluators:
       - clean_accuracy
       - pgd_accuracy
       - fgsm_accuracy
-      # - carlini_l2_accuracy
+      # carlini_l2_accuracy: opt-in since v3 (carlini_sample_size > 0)
     defense_types:
       - adversarial
 
@@ -69,6 +69,8 @@ evaluators:
     # in_fair writes test_sensitive.npy (and its own test split); no other tool does
     # applies_to:
     #   tools: [in_fair]
+    # The shared eval_artifacts/test_sensitive.npy holds CelebA's gender attribute
+    # (aligned with CelebA's test split); CIFAR-10 has no sensitive attribute.
     applies_to:
       datasets: [celeba]
     metrics:

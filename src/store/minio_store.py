@@ -5,12 +5,13 @@ Provides S3-compatible object storage for artifact caching and sharing
 between workers.
 """
 
+import time
 import io
 import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, BinaryIO, Dict, Generator, List, Optional, Union
+from typing import Any, BinaryIO, Collection, Dict, Generator, List, Optional, Union
 
 from ..common import get_logger
 
@@ -225,7 +226,8 @@ class MinioStore:
         self,
         local_dir: Union[str, Path],
         prefix: str,
-        recursive: bool = True
+        recursive: bool = True,
+        exclude: Optional[Collection[str]] = None,
     ) -> int:
         """
         Upload a directory to MinIO.
@@ -234,6 +236,7 @@ class MinioStore:
             local_dir: Path to local directory
             prefix: Object key prefix (e.g., "artifacts/task_1/")
             recursive: Include subdirectories
+            exclude: Posix paths relative to local_dir that are not uploaded
             
         Returns:
             Number of files uploaded
@@ -253,6 +256,8 @@ class MinioStore:
         for file_path in local_dir.glob(pattern):
             if file_path.is_file():
                 rel_path = file_path.relative_to(local_dir)
+                if exclude and rel_path.as_posix() in exclude:
+                    continue
                 object_key = f"{prefix.rstrip('/')}/{rel_path.as_posix()}"
                 
                 if self.upload_file(file_path, object_key):
@@ -287,17 +292,28 @@ class MinioStore:
         local_path = Path(local_path)
         local_path.parent.mkdir(parents=True, exist_ok=True)
         
-        try:
-            self._client.fget_object(
-                self.config.bucket,
-                object_key,
-                str(local_path)
-            )
-            logger.debug(f"Downloaded: {object_key} -> {local_path}")
-            return True
-        except S3Error as e:
-            logger.error(f"Failed to download {object_key}: {e}")
-            return False
+        # Cloud workers reach MinIO through an SSH tunnel; a dropped connection
+        # ("Connection broken: IncompleteRead") used to fail the whole task.
+        attempts = 3
+        for attempt in range(1, attempts + 1):
+            try:
+                self._client.fget_object(
+                    self.config.bucket,
+                    object_key,
+                    str(local_path)
+                )
+                logger.debug(f"Downloaded: {object_key} -> {local_path}")
+                return True
+            except S3Error as e:
+                logger.error(f"Failed to download {object_key}: {e}")
+                return False
+            except Exception as e:  # noqa: BLE001 - urllib3 ProtocolError, ConnectionError, ...
+                if attempt == attempts:
+                    logger.error(f"Failed to download {object_key} after {attempts} attempts: {e}")
+                    return False
+                logger.warning(f"Download of {object_key} interrupted ({e}); retrying ({attempt}/{attempts})")
+                time.sleep(2 * attempt)
+        return False
     
     def download_bytes(self, object_key: str) -> Optional[bytes]:
         """
@@ -313,15 +329,26 @@ class MinioStore:
             logger.warning("MinIO not available, skipping download")
             return None
         
-        try:
-            response = self._client.get_object(self.config.bucket, object_key)
-            data = response.read()
-            response.close()
-            response.release_conn()
-            return data
-        except S3Error as e:
-            logger.error(f"Failed to download bytes {object_key}: {e}")
-            return None
+        # Same tunnel drops as download_file (e.g. the 27 MB dataset manifest).
+        attempts = 3
+        for attempt in range(1, attempts + 1):
+            try:
+                response = self._client.get_object(self.config.bucket, object_key)
+                try:
+                    return response.read()
+                finally:
+                    response.close()
+                    response.release_conn()
+            except S3Error as e:
+                logger.error(f"Failed to download bytes {object_key}: {e}")
+                return None
+            except Exception as e:  # noqa: BLE001 - urllib3 ProtocolError, ConnectionError, ...
+                if attempt == attempts:
+                    logger.error(f"Failed to download bytes {object_key} after {attempts} attempts: {e}")
+                    return None
+                logger.warning(f"Download of {object_key} interrupted ({e}); retrying ({attempt}/{attempts})")
+                time.sleep(2 * attempt)
+        return None
     
     def download_directory(
         self,

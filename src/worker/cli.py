@@ -8,6 +8,7 @@ executes them in containers, and reports results back.
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import sys
@@ -351,6 +352,9 @@ class Worker:
                     "Run helper_scripts/setup_minio_tiering.sh and check .env.db."
                 )
             logger.info("Using two-level cache (local staging + MinIO/GCS)")
+            # Artifacts that left out dataset copies are rebuilt from a local
+            # copy of that dataset (see src/store/artifact_manager.py).
+            self._two_level_cache.manager.dataset_resolver = self._local_dataset_for_content
             if not same_filesystem(self.cache_dir, self.workspace_dir):
                 logger.warning(
                     f"Cache dir {self.cache_dir} and workspace {self.workspace_dir} are on "
@@ -387,6 +391,7 @@ class Worker:
         if not isinstance(dataset_info, dict):
             dataset_info = {}
         self._dataset_info = dataset_info
+        self._export_run_dataset_env()
         self._model_script_path = self._resolve_model_script(dataset_info, run_id)
 
         name, variant = dataset_info.get("name"), dataset_info.get("variant")
@@ -519,6 +524,7 @@ class Worker:
         if remembered and remembered["path"].exists():
             logger.info(f"Run changed ({self._active_run_id} -> {run_id}); restoring its dataset/model context")
             self._dataset_info = remembered["info"]
+            self._export_run_dataset_env()
             self._dataset_manifest = remembered["manifest"]
             self._dataset_path = remembered["path"]
             self._model_script_path = remembered["model"]
@@ -622,7 +628,10 @@ class Worker:
         def _loop() -> None:
             interval = max(1.0, self.heartbeat_interval / 2.0)
             while not self._task_heartbeat_stop.wait(interval):
-                if not self._running or self._current_task is None:
+                # Keep heartbeating while a task runs even after SIGTERM: a
+                # draining worker finishes its task first, and a silent one gets
+                # its task handed to another worker (it then runs twice).
+                if self._current_task is None:
                     continue
                 try:
                     self._client.heartbeat(status="busy")
@@ -667,6 +676,27 @@ class Worker:
             except Exception as e:
                 logger.warning(f"Failed to fetch cached output {cache_key[:12]}: {e}")
         return None
+
+    def _cache_key_for_output(self, path: Optional[Path]) -> Optional[str]:
+        """Cache key of the task whose workspace output dir is ``path`` (.../<task_id>/output).
+
+        Ancestors are remembered by path; once retention prunes that workspace,
+        the key is what lets _usable_output fall back to the cache/MinIO copy.
+        """
+        if path is None or Path(path).name != "output":
+            return None
+        task_id = Path(path).parent.name
+        if not re.fullmatch(r"(task_\d+|[0-9a-f]{8}-[0-9a-f]{12}(-\d+)?)", task_id):
+            return None
+        known = self._task_outputs.get(task_id)
+        if known and known[0]:
+            return known[0]
+        try:
+            info = self._client.get_task(task_id)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Could not look up cache key of {task_id}: {e}")
+            return None
+        return info.cache_key if info and info.cache_key else None
 
     def _usable_output(self, path: Optional[Path], cache_key: Optional[str]) -> Optional[Path]:
         """
@@ -1050,6 +1080,73 @@ class Worker:
                 paths.append(p)
                 seen.add(key)
     
+    def _register_cache_dataset(self, data_dir: Optional[Path], dataset_id: Optional[str]) -> None:
+        """
+        Tell the artifact cache which verified dataset copy this task runs on.
+
+        Uploads then leave out files identical to it, and downloads rebuild
+        such files from it. Only a dir that matched the backend's manifest
+        counts; otherwise uploads keep every file.
+        """
+        manager = getattr(self._two_level_cache, "manager", None)
+        if manager is None or not hasattr(manager, "register_dataset"):
+            return
+        manifest = self._dataset_manifest
+        if data_dir is None or not isinstance(manifest, dict) or dataset_id != manifest.get("content_id"):
+            manager.set_active_dataset(None)
+            return
+        info = self._dataset_info or {}
+        location = {
+            key: info.get(key)
+            for key in ("name", "variant", "minio_key", "manifest_minio_key")
+            if info.get(key)
+        }
+        manager.register_dataset(data_dir, manifest, location, active=True)
+
+    def _local_dataset_for_content(self, content_id: str, location: Dict[str, Any]) -> Optional[Path]:
+        """
+        A verified local copy of dataset content_id, syncing it from MinIO if
+        it is still published there (location comes from the artifact marker).
+        None makes the artifact download a cache miss.
+        """
+        known = [ctx["path"] for ctx in self._run_contexts.values()
+                 if (ctx.get("manifest") or {}).get("content_id") == content_id]
+        known += [path for path, manifest in self._resolved_datasets.values()
+                  if (manifest or {}).get("content_id") == content_id]
+        for path in known:
+            if Path(path).is_dir():
+                return Path(path)
+
+        name, variant, minio_key = location.get("name"), location.get("variant"), location.get("minio_key")
+        safe = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+        if not (minio_key and name and variant and safe.match(str(name)) and safe.match(str(variant))):
+            return None
+        minio = self._get_minio_store_for_dataset_downloads()
+        if minio is None:
+            return None
+        manifest_key = location.get("manifest_minio_key") or f"{str(minio_key).rstrip('/')}/{dsm.MANIFEST_NAME}"
+        remote = dsm.parse_manifest(minio.download_bytes(manifest_key)) if minio.exists(manifest_key) else None
+        if not remote or remote.get("content_id") != content_id:
+            logger.info(f"Dataset {content_id[:12]} is no longer published at {minio_key}")
+            return None
+        download_dir = self.cache_dir / "datasets" / str(name) / str(variant)
+        local = dsm.load_manifest(download_dir)
+        if local and local.get("content_id") != content_id:
+            # Another version lives there, possibly in use by a run: leave it.
+            logger.info(f"{download_dir} holds dataset {str(local.get('content_id'))[:12]}, not {content_id[:12]}")
+            return None
+        download_dir.parent.mkdir(parents=True, exist_ok=True)
+        # The sync records the manifest as the active one; keep the active run's.
+        active_manifest = self._dataset_manifest
+        try:
+            path = self._sync_dataset_from_minio(minio, str(minio_key), download_dir, manifest_key)
+        finally:
+            self._dataset_manifest = active_manifest
+        if path is None or (dsm.load_manifest(path) or {}).get("content_id") != content_id:
+            return None
+        self._two_level_cache.manager.register_dataset(path, remote, location, active=False)
+        return path
+
     def _dataset_identity(self, data_dir: Optional[Path]) -> tuple:
         """
         (content_id, provenance_id) of the dataset in data_dir.
@@ -1170,6 +1267,7 @@ class Worker:
                     error_message=self._dataset_mismatch,
                 )
             dataset_id, dataset_prov_id = self._dataset_identity(data_dir)
+            self._register_cache_dataset(data_dir, dataset_id)
 
             # Build parent_hashes (for cache key) and ancestor_dirs (ordered
             # output dirs from all upstream stages, earliest first) in one pass.
@@ -1190,7 +1288,8 @@ class Worker:
                         parent_hashes.append(dep_key)
                     resolved_anc: List[Path] = []
                     for anc in dep_anc:
-                        usable = self._usable_output(anc, key_by_output.get(str(anc)))
+                        anc_key = key_by_output.get(str(anc)) or self._cache_key_for_output(anc)
+                        usable = self._usable_output(anc, anc_key)
                         if usable is None:
                             missing_deps.append(f"ancestor of {dep_id} ({anc})")
                         else:
@@ -1607,20 +1706,70 @@ class Worker:
         except Exception as e:
             logger.error(f"Failed to report result for task {task.id}: {e}")
     
+    def _export_run_dataset_env(self) -> None:
+        """Set LANDSEER_DATASET/_VARIANT from the run being executed.
+
+        The runner hands these to every task (the fingerprinting evaluator picks
+        its calibrator from them). Taken from the worker's startup env they forced
+        every worker onto one dataset; from the run, one worker serves CelebA and
+        CIFAR-10 runs side by side.
+        """
+        info = self._dataset_info or {}
+        for key, field in (("LANDSEER_DATASET", "name"), ("LANDSEER_DATASET_VARIANT", "variant")):
+            if info.get(field):
+                os.environ[key] = str(info[field])
+
+    def _free_gb(self) -> float:
+        """Free space (GB) on the fuller of the workspace and cache filesystems."""
+        paths = [p for p in (getattr(self._runner, "workspace_dir", None), self.cache_dir) if p]
+        free = []
+        for p in paths:
+            try:
+                free.append(shutil.disk_usage(p).free / 1e9)
+            except OSError:
+                pass
+        return min(free) if free else float("inf")
+
+    def _pause(self, seconds: float, reason: str) -> None:
+        """Stop claiming for a while, still heartbeating so the backend keeps the worker."""
+        logger.error(f"Not claiming tasks for {seconds / 60:.0f} min: {reason}")
+        deadline = time.time() + seconds
+        while self._running and time.time() < deadline:
+            time.sleep(min(30.0, max(0.0, deadline - time.time())))
+            self._send_heartbeat()
+
     def _work_loop(self) -> None:
         """Main work loop - claim and execute tasks."""
         idle_count = 0
         max_idle = 10  # Number of idle polls before longer wait
+        # A worker that cannot run tasks (full disk, broken GPU driver, inputs it
+        # cannot fetch) fails every task it claims within seconds and drains the
+        # queue for all workers. Don't claim on a nearly full disk, and stop
+        # claiming for a while after several fast failures in a row.
+        min_free_gb = float(os.environ.get("LANDSEER_WORKER_MIN_FREE_GB", "25"))
+        fast_fail_s = float(os.environ.get("LANDSEER_WORKER_FAST_FAIL_SECONDS", "120"))
+        fast_fail_limit = int(os.environ.get("LANDSEER_WORKER_FAST_FAIL_LIMIT", "3"))
+        fast_fail_pause_s = float(os.environ.get("LANDSEER_WORKER_FAST_FAIL_PAUSE_SECONDS", "900"))
+        fast_failures = 0
         
         while self._running:
             self._send_heartbeat()
             
             try:
+                if self._free_gb() < min_free_gb:
+                    if self._runner is not None:
+                        self._runner._maybe_prune_stale_storage(force=True)
+                    free = self._free_gb()
+                    if free < min_free_gb:
+                        self._pause(60, f"only {free:.0f} GB free (< {min_free_gb:.0f} GB)")
+                        continue
+
                 # Try to claim a task
                 task = self._client.claim_task()
                 
                 if task:
                     idle_count = 0
+                    started = time.time()
                     
                     try:
                         # Execute the task
@@ -1638,9 +1787,27 @@ class Worker:
                     
                     # Report result (success/failure)
                     self._report_result(task, result)
+
+                    if result.success or time.time() - started >= fast_fail_s:
+                        fast_failures = 0
+                    else:
+                        fast_failures += 1
+                        if fast_failures >= fast_fail_limit:
+                            self._pause(
+                                fast_fail_pause_s,
+                                f"{fast_failures} tasks in a row failed within {fast_fail_s:.0f}s "
+                                f"(last: {(result.error_message or '')[:200]})",
+                            )
+                            fast_failures = 0
                     
                 else:
                     idle_count += 1
+
+                    # Nothing runs on this worker while it is idle, so stale
+                    # workspaces can be pruned now instead of waiting for the
+                    # next task (rate-limited inside the runner).
+                    if self._runner is not None:
+                        self._runner._maybe_prune_stale_storage()
                     
                     # Check if all tasks are done
                     progress = self._client.get_progress()
