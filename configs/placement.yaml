@@ -5,10 +5,9 @@
 # The backend re-reads this file when it changes: no restart needed.
 # A pinned task waits while no matching worker is up.
 pins:
-  # Median hours per task (Oct 22-29): fabiha 1.4, simurgh 3.1, vast-4090-0 3.2;
-  # gcp-l4 5.0, vast-4090az 4.9, vast-3090b 5.1, vast-4090b 6.2, vast-3090 10.2,
-  # gilbreth 4-4.6 plus hours of input staging. Fast workers only.
-  deploy_explainshap_celeba: [simurgh-, fabiha, vast-4090-]
+  # deploy_explainshap_celeba was pinned to simurgh-/fabiha/vast-4090- (fastest:
+  # fabiha 1.4 h, simurgh 3.1, vast-4090-0 3.2; gilbreth 4-4.6 + input staging,
+  # vast-3090 10.2). Unpinned 2026-11-06 for the in-fair run: any worker may take it.
   # ghcr package is private: gilbreth (Apptainer pulls docker:// anonymously)
   # cannot fetch it; simurgh and fabiha have the image locally. Drop this pin
   # once an org owner makes evals/sanitization public. vast-4090-0 and gcp-l4-0
