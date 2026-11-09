@@ -47,7 +47,7 @@ evaluators:
   adversarial:
     name: adversarial
     container:
-      image: ghcr.io/landseer-project/evals/adversarial:v3
+      image: ghcr.io/landseer-project/evals/adversarial:v4  # 2026-11-09: v4 = the DDS-capable v3 build (digest f4f4118). Some workers held an older v3 without DDS.
       command: ""
     required_artifacts: []
     metrics:
