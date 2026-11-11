@@ -81,10 +81,10 @@ evaluators:
   fingerprinting:
     name: fingerprinting
     container:
-      image: ghcr.io/landseer-project/evals/fingerprinting:v5
+      # v6: t-test sample count defaults by LANDSEER_DATASET (cifar10 50, celeba 1000); self-calibrated, no artifact
+      image: ghcr.io/landseer-project/evals/fingerprinting:v6
       command: ""
-    required_artifacts: 
-      - fingerprinting 
+    required_artifacts: []
     metrics:
       - fingerprinting
       - fingerprinting_effect
