@@ -338,7 +338,7 @@ tools:
     defense_stage: post_training
     is_baseline: false
     container:
-      image: ghcr.io/landseer-project/post_neuronprune:v1
+      image: ghcr.io/landseer-project/post_neuronprune:v6  # 2026-11-21: v1 -> v6 (matches Rosemary; v6 fails if poisoned_indices missing)
       command: python3 main.py 
       runtime: null
 
