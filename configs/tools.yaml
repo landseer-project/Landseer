@@ -182,7 +182,7 @@ tools:
     is_baseline: false
     container:
       image: ghcr.io/landseer-project/in_teaching:v11
-      command: python3 main.py --dataset cifar10 --noise_rate 0.5 --num_workers 0
+      command: python3 main.py --dataset cifar10 --noise_rate 0.2 --num_workers 0
       runtime: null
 
   in_teaching_celeba:
