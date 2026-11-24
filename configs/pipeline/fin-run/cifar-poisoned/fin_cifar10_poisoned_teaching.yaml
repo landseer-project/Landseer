@@ -28,7 +28,4 @@ pipeline:
       - deploy_explainshap
       - deploy_dataset_inference
 
-# in_noop combos run in fin_cifar10_poisoned_noop.yaml
-combinations:
-  exclude:
-    - during_training: in_noop
+# 2026-11-24: in_noop combos included here too (previously excluded; they also run in fin_cifar10_poisoned_noop.yaml)
