@@ -15,7 +15,9 @@ pipeline:
     tools:
     - pre_noop
     - pre_xgbod_celeba
-    - pre_watermarkbn_celeba
+    - tool: pre_watermarkbn_celeba
+      command: python3 main.py --trigger_label 0 --exclude_target_class --trigger_size
+        10 --wm_rate 0.1
   during_training:
     tools:
     - in_noop_celeba
@@ -23,7 +25,9 @@ pipeline:
   post_training:
     tools:
     - post_noop
-    - post_neuronprune_celeba
+    - tool: post_neuronprune_celeba
+      command: python3 main.py --clean_threshold 0.55 --pruning-by threshold --pruning-max
+        0.9 --pruning-step 0.05 --export-threshold 0.25
   deployment:
     tools:
     - deploy_noop
