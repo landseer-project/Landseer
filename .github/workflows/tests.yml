@@ -1,0 +1,80 @@
+name: Tests
+
+# unit: every push and PR, on GitHub-hosted runners (free, ~1 min). No GPU,
+#       Docker GPU or torch; those tests skip themselves.
+# e2e-smoke: real backend + worker + containers on the self-hosted GPU runner.
+#       Nightly and on demand, not on every push: it takes ~1 h and a GPU.
+#       See docs/ci.md for registering the runner.
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  schedule:
+    - cron: "0 7 * * *"   # 03:00 US Eastern
+  workflow_dispatch:
+    inputs:
+      run_e2e:
+        description: "Run the e2e smoke pipeline on the self-hosted GPU runner"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: uv sync --group dev
+      - name: Unit and integration tests
+        run: uv run pytest -q -m "not e2e" -p no:cacheprovider
+
+  e2e-smoke:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_e2e)
+    needs: unit
+    runs-on: [self-hosted, linux, landseer-gpu]
+    timeout-minutes: 240
+    # One e2e run at a time per runner machine: they share GPUs and MinIO.
+    concurrency:
+      group: e2e-smoke
+      cancel-in-progress: false
+    env:
+      LANDSEER_E2E: "1"
+      LANDSEER_E2E_CONFIG: config_noop_celeba
+      LANDSEER_E2E_GPU: ${{ vars.LANDSEER_E2E_GPU || '0' }}
+      LANDSEER_E2E_RUNTIME: ${{ vars.LANDSEER_E2E_RUNTIME || 'docker' }}
+      LANDSEER_E2E_DATA_DIR: ${{ vars.LANDSEER_E2E_DATA_DIR }}
+      LANDSEER_E2E_WORKER_DATA_PATH: ${{ vars.LANDSEER_E2E_WORKER_DATA_PATH }}
+      MINIO_ENDPOINT: ${{ vars.MINIO_ENDPOINT }}
+      MINIO_BUCKET: ${{ vars.MINIO_CI_BUCKET || 'landseer-ci' }}
+      MINIO_ACCESS_KEY: ${{ secrets.MINIO_ACCESS_KEY }}
+      MINIO_SECRET_KEY: ${{ secrets.MINIO_SECRET_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: uv sync --group dev
+      - name: E2E smoke pipeline
+        run: uv run pytest -q tests/e2e -p no:cacheprovider -rA
+      - name: Upload logs and metrics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-smoke-${{ github.run_id }}
+          path: |
+            results/**/metrics_summary.csv
+            /tmp/pytest-of-*/pytest-*/test_smoke_pipeline_runs_end*/*.log
+          if-no-files-found: ignore

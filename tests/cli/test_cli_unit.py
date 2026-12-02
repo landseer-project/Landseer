@@ -53,7 +53,7 @@ def test_run_start_posts_yaml_path(tmp_path: Path):
 
     assert result.exit_code == 0, result.output
     mock_client.config_id_from_yaml.assert_called_once_with(str(yaml_path))
-    mock_client.start_run.assert_called_once_with("config_trades")
+    mock_client.start_run.assert_called_once_with("config_trades", use_cache=True)
     assert "run_abc" in result.output
 
 

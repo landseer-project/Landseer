@@ -660,6 +660,15 @@ class ArtifactManager:
         # Byte-identical copies of dataset files are left out (module docstring).
         prefix = self.minio.get_artifact_key(cache_key)
         files = self._describe_files(source_dir)
+        # An earlier upload that died before its marker leaves objects behind.
+        # Clear them so the prefix holds exactly this upload. A prefix that
+        # already has a marker is complete and is never cleared.
+        if not self.minio.exists(f"{prefix}{ARTIFACT_COMPLETE_MARKER}"):
+            leftovers = self.minio.delete_prefix(prefix)
+            if leftovers:
+                logger.warning(
+                    f"Removed {leftovers} leftover objects from an incomplete upload of {cache_key[:12]}"
+                )
         from_dataset = self._dataset_copies(files)
         manifest_path = source_dir.parent / ARTIFACT_MANIFEST
         from_ancestors = self._ancestor_copies(
@@ -754,7 +763,7 @@ class ArtifactManager:
             staging_output = staging / "output"
             try:
                 staging_output.mkdir(parents=True)
-                count = 0
+                count = ignored = 0
                 for obj in self.minio.list_objects(prefix, recursive=True):
                     if obj.is_dir:
                         continue
@@ -769,6 +778,8 @@ class ArtifactManager:
                         rel not in expected
                         or expected[rel].get("source") in (DATASET_SOURCE, ARTIFACT_SOURCE)
                     ):
+                        if rel not in expected:
+                            ignored += 1
                         continue
                     if rel == ARTIFACT_MANIFEST:
                         dest = staging / ARTIFACT_MANIFEST
@@ -782,6 +793,10 @@ class ArtifactManager:
                     if rel == ARTIFACT_MANIFEST and expected and ARTIFACT_MANIFEST in expected:
                         shutil.copy2(dest, staging_output / ARTIFACT_MANIFEST)
 
+                if ignored:
+                    logger.warning(
+                        f"Ignored {ignored} objects under {prefix} not listed in its completion marker"
+                    )
                 if expected is not None:
                     restored = self._restore_dataset_files(
                         staging_output, expected, self._marker_datasets(marker)
