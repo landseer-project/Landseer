@@ -17,6 +17,10 @@ from ..db import ExperimentRepository, ExperimentModel, session_scope
 
 logger = get_logger(__name__)
 
+# Subfolders of the pipeline dir whose *.yaml files are also discovered
+# (config id = file stem, so names must not clash with top-level configs).
+DISCOVERED_SUBDIRS = ("variance",)
+
 
 def _resolve_dir(path_value: str) -> Path:
     """
@@ -87,7 +91,12 @@ def discover_configs(
         logger.warning("Pipeline config directory not found: %s", pdir)
         return configs
 
-    for file in sorted(pdir.glob("*.yaml")):
+    # Top-level configs, plus generated config sets kept in their own subfolder.
+    # Other subfolders (fin-run/, celeba/, ...) stay out on purpose.
+    files = sorted(pdir.glob("*.yaml"))
+    for sub in DISCOVERED_SUBDIRS:
+        files += sorted((pdir / sub).glob("*.yaml"))
+    for file in files:
         config_id = f"config_{file.stem}"
         config_hash = compute_config_hash(str(file))
         configs.append(

@@ -102,13 +102,13 @@ class LandseerApiClient:
     def get_run(self, run_id: str) -> Dict[str, Any]:
         return self._request("GET", f"/api/pipeline-runs/{run_id}")
 
-    def start_run(self, config_id: str) -> Dict[str, Any]:
+    def start_run(self, config_id: str, *, use_cache: bool = True) -> Dict[str, Any]:
         """Start a run for a discovered pipeline config id."""
         return self._request(
             "POST",
             f"/api/pipeline-configs/{config_id}/runs",
             auth=True,
-            json={"use_cache": True},
+            json={"use_cache": use_cache},
         )
 
     def stop_run(self, run_id: str) -> Dict[str, Any]:

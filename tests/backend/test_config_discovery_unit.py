@@ -527,3 +527,14 @@ class TestGetConfigById:
             with patch("src.backend.config_discovery.session_scope", _FakeSession), \
                  patch("src.backend.config_discovery.ExperimentRepository", _FakeRepo):
                 get_config_by_id("config_any")
+
+
+def test_discovers_variance_subdir_but_not_other_subdirs(tmp_path):
+    pdir = tmp_path / "pipeline"
+    (pdir / "variance").mkdir(parents=True)
+    (pdir / "fin-run").mkdir()
+    (pdir / "top.yaml").write_text("x: 1\n")
+    (pdir / "variance" / "var_t1_cifar10_noop_r1.yaml").write_text("x: 1\n")
+    (pdir / "fin-run" / "fin_x.yaml").write_text("x: 1\n")
+    ids = [c["id"] for c in discover_configs(pipeline_dir=str(pdir), attack_dir=str(tmp_path))]
+    assert ids == ["config_top", "config_var_t1_cifar10_noop_r1"]
