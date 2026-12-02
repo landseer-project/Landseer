@@ -142,3 +142,47 @@ def test_selecting_nothing_raises():
 
 def test_selection_model_accepts_bare_list():
     assert CombinationSelection.model_validate(["comb_002"]).include == ["comb_002"]
+
+
+# --- replicate: repeated (variance) runs -----------------------------------
+
+def _tool_tasks(config: PipelineConfig, pipeline_id: str):
+    import src.pipeline.tasks as tasks_module
+    from src.pipeline.config_loader import create_workflow_from_combination
+    from src.pipeline.run_identity import lineage_hash
+
+    tasks_module._task_registry_by_hash.clear()
+    tasks = {}
+    for combo_id, combo in select_combinations(make_combinations(config), config.combinations):
+        wf = create_workflow_from_combination(combo_id, combo, config, pipeline_id=pipeline_id)
+        for t in wf.tasks:
+            tasks[lineage_hash(t)] = t
+    return tasks
+
+
+def _with_replicate(replicate):
+    data = _config().model_dump()
+    data["replicate"] = replicate
+    return PipelineConfig.model_validate(data)
+
+
+def test_replicate_absent_leaves_task_config_unchanged():
+    for task in _tool_tasks(_config(), "p").values():
+        assert "replicate" not in task.config
+
+
+def test_replicates_get_distinct_task_identities():
+    r1 = _tool_tasks(_with_replicate(1), "p")
+    r2 = _tool_tasks(_with_replicate(2), "p")
+    base = _tool_tasks(_config(), "p")
+    assert all(t.config["replicate"] == 1 for t in r1.values())
+    assert set(r1).isdisjoint(r2) and set(r1).isdisjoint(base)
+    # Same replicate twice -> same identities (restart-with-cache keeps working),
+    # and dedup within a run is unchanged.
+    assert set(_tool_tasks(_with_replicate(1), "p")) == set(r1)
+    assert len(r1) == len(base)
+
+
+def test_replicate_must_be_positive():
+    with pytest.raises(ValueError):
+        _with_replicate(0)

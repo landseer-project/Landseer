@@ -21,85 +21,55 @@ from model_loader import load_torch_model_for_eval
 def evaluate_fairness(model, test_X, test_y, sensitive_attrs, device, method="custom"):
     """
     Evaluate fairness metrics.
-    
-    Args:
-        model: Trained model
-        test_X: Test features
-        test_y: Test labels
-        sensitive_attrs: Sensitive attributes
-        device: Device to use
-        method: 'fairlearn' or 'custom'
-        
+
     Returns:
-        Tuple of (demographic_parity, equalized_odds_diff)
+        Tuple of (demographic_parity, equalized_odds_diff, diagnostics)
     """
     model.eval()
     preds = []
-    
-    test_loader = DataLoader(
-        TensorDataset(test_X, test_y),
-        batch_size=64
-    )
-    
+
+    test_loader = DataLoader(TensorDataset(test_X, test_y), batch_size=64)
+
     with torch.no_grad():
         for X_batch, _ in test_loader:
-            X_batch = X_batch.to(device)
-            outputs = model(X_batch)
+            outputs = model(X_batch.to(device))
             preds.extend(outputs.argmax(1).cpu().numpy())
-    
-    y_true = test_y.cpu().numpy()
-    sensitive_attrs = np.array(sensitive_attrs)
-    preds = np.array(preds)
-    
+
+    y_true = test_y.cpu().numpy().astype(int)
+    z = np.asarray(sensitive_attrs).astype(int)
+    preds = np.asarray(preds).astype(int)
+
+    def rate(mask):
+        return float(preds[mask].mean()) if mask.sum() > 0 else 0.0
+
     if method == "fairlearn":
         from fairlearn.metrics import demographic_parity_difference, equalized_odds_difference
-        
-        dp = demographic_parity_difference(
-            y_true=y_true,
-            y_pred=preds,
-            sensitive_features=sensitive_attrs
-        )
-        deo = equalized_odds_difference(
-            y_true=y_true,
-            y_pred=preds,
-            sensitive_features=sensitive_attrs
-        )
+        dp = demographic_parity_difference(y_true=y_true, y_pred=preds, sensitive_features=z)
+        deo = equalized_odds_difference(y_true=y_true, y_pred=preds, sensitive_features=z)
     else:
-        # Custom implementation
-        dp = abs(
-            np.mean([p for p, z in zip(preds, sensitive_attrs) if z == 1]) -
-            np.mean([p for p, z in zip(preds, sensitive_attrs) if z == 0])
-        )
-        
-        # TPR for each group
-        tpr_z1 = np.mean([
-            1 if p == 1 else 0
-            for p, y, z in zip(preds, y_true, sensitive_attrs)
-            if y == 1 and z == 1
-        ]) if np.sum((y_true == 1) & (sensitive_attrs == 1)) > 0 else 0
-        
-        tpr_z0 = np.mean([
-            1 if p == 1 else 0
-            for p, y, z in zip(preds, y_true, sensitive_attrs)
-            if y == 1 and z == 0
-        ]) if np.sum((y_true == 1) & (sensitive_attrs == 0)) > 0 else 0
-        
-        # FPR for each group
-        fpr_z1 = np.mean([
-            1 if p == 1 else 0
-            for p, y, z in zip(preds, y_true, sensitive_attrs)
-            if y == 0 and z == 1
-        ]) if np.sum((y_true == 0) & (sensitive_attrs == 1)) > 0 else 0
-        
-        fpr_z0 = np.mean([
-            1 if p == 1 else 0
-            for p, y, z in zip(preds, y_true, sensitive_attrs)
-            if y == 0 and z == 0
-        ]) if np.sum((y_true == 0) & (sensitive_attrs == 0)) > 0 else 0
-        
+        # Same definitions as before, vectorized
+        dp = abs(rate(z == 1) - rate(z == 0))
+        tpr_z1, tpr_z0 = rate((y_true == 1) & (z == 1)), rate((y_true == 1) & (z == 0))
+        fpr_z1, fpr_z0 = rate((y_true == 0) & (z == 1)), rate((y_true == 0) & (z == 0))
         deo = abs(tpr_z1 - tpr_z0) + abs(fpr_z1 - fpr_z0)
-    
-    return dp, deo
+
+    # Diagnostics so results from different pipelines can be sanity-checked.
+    # label_dp_gap: DP a *perfect* classifier would get on this test set
+    # (difference in true smile rate between groups). DP can't be read
+    # in isolation without it.
+    diagnostics = {
+        "n_samples": int(len(y_true)),
+        "n_z0": int((z == 0).sum()),
+        "n_z1": int((z == 1).sum()),
+        "accuracy": float((preds == y_true).mean()),
+        "accuracy_z0": float((preds[z == 0] == y_true[z == 0]).mean()) if (z == 0).any() else None,
+        "accuracy_z1": float((preds[z == 1] == y_true[z == 1]).mean()) if (z == 1).any() else None,
+        "pos_rate_z0": rate(z == 0),
+        "pos_rate_z1": rate(z == 1),
+        "label_dp_gap": float(abs(y_true[z == 1].mean() - y_true[z == 0].mean()))
+                        if (z == 0).any() and (z == 1).any() else None,
+    }
+    return dp, deo, diagnostics
 
 
 def main():
@@ -173,6 +143,21 @@ def main():
             f"from {sensitive_path}"
         )
     
+    # Cross-check that this pipeline is scored on the same test set as the
+    # baseline. If both files exist, the filenames must match exactly.
+    ref_names_path = Path(os.environ.get(
+        "LANDSEER_FAIRNESS_REF_FILENAMES",
+        "/data/landseer/eval_artifacts/test_filenames.npy"))
+    names_path = input_dir / "test_filenames.npy"
+    if ref_names_path.exists() and names_path.exists():
+        ref_names = np.load(ref_names_path, allow_pickle=True)
+        names = np.load(names_path, allow_pickle=True)
+        if len(names) != len(X):
+            raise ValueError(f"test_filenames.npy ({len(names)}) not aligned with test_data.npy ({len(X)})")
+        if len(ref_names) != len(names) or not np.array_equal(ref_names.astype(str), names.astype(str)):
+            raise ValueError("Fairness test set differs from the reference baseline test set "
+                             f"({ref_names_path}); metrics would not be comparable")
+
     test_X = torch.tensor(X).float()
     test_y = torch.tensor(Y).long()
     
@@ -180,14 +165,15 @@ def main():
     
     # Evaluate
     try:
-        dp, deo = evaluate_fairness(
+        dp, deo, diagnostics = evaluate_fairness(
             model, test_X, test_y, sensitive_attrs, device, method
         )
-        
+
         metrics = {
             "demographic_parity": float(dp),
             "equalized_odds_diff": float(deo)
         }
+        print(f"Diagnostics: {json.dumps(diagnostics)}")
         
         print(f"Demographic Parity: {dp:.4f}")
         print(f"Equalized Odds Difference: {deo:.4f}")
@@ -197,6 +183,7 @@ def main():
             "success": True,
             "skipped": False,
             "metrics": metrics,
+            "diagnostics": diagnostics,
             "parameters": {"method": method},
             "timestamp": datetime.utcnow().isoformat() + "Z"
         }

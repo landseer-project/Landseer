@@ -12,6 +12,8 @@ Covers:
 - storing the same key twice leaves exactly one entry
 - the marker records SHA-256 per file and same-size corruption is a miss
 - markers written before checksums (size only) still hit
+- an upload clears leftovers from an earlier incomplete upload (never a complete prefix)
+- a download ignores objects the marker does not list
 """
 
 import hashlib
@@ -74,6 +76,9 @@ class InMemoryMinio(MinioStore):
 
     def exists(self, object_key) -> bool:
         return object_key in self.objects
+
+    def delete(self, object_key) -> bool:
+        return self.objects.pop(object_key, None) is not None
 
 
 KEY = "a" * 64
@@ -231,3 +236,44 @@ def test_size_only_marker_still_hits(tmp_path):
     out = _manager(tmp_path, "reader", store).get_artifact(KEY)
     assert out is not None
     assert _files(out) == {"model.pt": b"\x03" * 32}
+
+
+def test_upload_clears_leftovers_from_incomplete_upload(tmp_path, source_dir):
+    # A previous writer died before its marker and left an extra object behind.
+    store = InMemoryMinio()
+    stale = f"artifacts/{KEY}/dataset_manifest.json"
+    store.objects[stale] = b"{}"
+    store.objects[f"artifacts/{KEY}/model.pt"] = b"\x09" * 3
+
+    _manager(tmp_path, "writer", store).store_artifact(KEY, source_dir, "task_1", "tool")
+
+    assert stale not in store.objects
+    out = _manager(tmp_path, "reader", store).get_artifact(KEY)
+    assert out is not None
+    assert _files(out) == _files(source_dir)
+
+
+def test_upload_never_clears_a_completed_prefix(tmp_path, source_dir):
+    store = InMemoryMinio()
+    _manager(tmp_path, "w1", store).store_artifact(KEY, source_dir, "task_1", "tool")
+    extra = f"artifacts/{KEY}/added_after_completion.txt"
+    store.objects[extra] = b"keep"
+
+    _manager(tmp_path, "w2", store).store_artifact(KEY, source_dir, "task_2", "tool")
+
+    assert extra in store.objects
+    assert store.artifact_exists(KEY)
+
+
+def test_download_ignores_objects_not_in_marker(tmp_path, source_dir):
+    # Leftovers next to a complete marker used to fail the download as "unexpected".
+    store = InMemoryMinio()
+    _manager(tmp_path, "writer", store).store_artifact(KEY, source_dir, "task_1", "tool")
+    store.objects[f"artifacts/{KEY}/dataset_manifest.json"] = b"{}"
+    store.objects[f"artifacts/{KEY}/img/000001.jpg"] = b"\xff" * 5
+
+    reader = _manager(tmp_path, "reader", store)
+    out = reader.get_artifact(KEY)
+    assert out is not None
+    assert _files(out) == _files(source_dir)
+    assert _tmp_dirs(reader.local_cache_dir) == []

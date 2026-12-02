@@ -638,6 +638,16 @@ class PipelineConfig(BaseModel):
         default=None,
         description="Optional include/exclude rules limiting which combinations run",
     )
+    replicate: Optional[int] = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Replicate number for repeated (variance) runs. When set it is added to "
+            "every task's config, so each replicate gets its own task identities and "
+            "cache keys: it recomputes everything, while restarts of the same "
+            "replicate still reuse its cache."
+        ),
+    )
 
     @field_validator("pipeline")
     def validate_stages(cls, v):
@@ -982,11 +992,16 @@ def create_workflow_from_combination(
             else:
                 dependencies = [current_stage_tasks[-1]]
             
+            task_config: Dict[str, Any] = {"stage": stage_name, "tool_name": tool_def.name}
+            if config.replicate is not None:
+                # Evaluations inherit the new identity through their parents.
+                task_config["replicate"] = config.replicate
+
             # Use get_or_create_task for deduplication across workflows
             task = get_or_create_task(
                 task_type=task_type,
                 tool=tool_def,
-                config={"stage": stage_name, "tool_name": tool_def.name},
+                config=task_config,
                 priority=base_priority,
                 dependencies=dependencies,
                 pipeline_id=pipeline_id

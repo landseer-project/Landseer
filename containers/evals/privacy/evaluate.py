@@ -23,13 +23,13 @@ SAVE_TARGET_FILES = True
 
 DATASET_CONFIGS = {
     "celeba": {
-        "normalize_mode": "half",
+        "normalize_mode": "none",
         "image_size": 32,
         "shadow_dir": "celeba_shadows",
         "expected_audit_size": 202599,
     },
     "cifar10": {
-        "normalize_mode": "cifar10",
+        "normalize_mode": "none",
         "image_size": 32,
         "shadow_dir": "cifar10_shadows",
         "expected_audit_size": 60000,
@@ -296,6 +296,9 @@ def main():
         )
 
         shadow_keep, shadow_scores, loaded_dirs = load_shadow_keep_scores(shadow_dir)
+
+        if shadow_keep.shape[0] != 128:
+            raise ValueError(f"Expected 128 shadow models, got {shadow_keep.shape[0]}")
 
         print(f"Loaded shadow models: {shadow_keep.shape[0]}")
         print(f"Shadow keep shape: {shadow_keep.shape}")

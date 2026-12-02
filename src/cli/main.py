@@ -193,13 +193,18 @@ def run_group() -> None:
     "pipeline_yaml",
     type=click.Path(exists=True, dir_okay=False, path_type=str),
 )
+@click.option(
+    "--no-cache",
+    is_flag=True,
+    help="Run without the artifact cache: no lookups and no stores",
+)
 @click.pass_context
-def run_start(ctx: click.Context, pipeline_yaml: str) -> None:
+def run_start(ctx: click.Context, pipeline_yaml: str, no_cache: bool) -> None:
     """Submit a pipeline YAML path; backend builds tasks and schedules them."""
     client = _client_from_ctx(ctx)
     try:
         config_id = client.config_id_from_yaml(pipeline_yaml)
-        data = client.start_run(config_id)
+        data = client.start_run(config_id, use_cache=not no_cache)
     except LandseerApiError as e:
         raise click.ClickException(str(e)) from e
 

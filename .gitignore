@@ -22,8 +22,16 @@ tools/
 *.csv
 *.log
 deviation_*
-landseer.db
 commands.txt
+
+# Backend state DB (SQLite). Never commit: a checkout/pull that rewrites it
+# replaces the file under a running backend ("attempt to write a readonly
+# database"). Keep it outside the repo via LANDSEER_DB_PATH.
+landseer*.db
+landseer*.db.*
+*.db-journal
+*.db-wal
+*.db-shm
 
 # Node
 .node/
@@ -43,7 +51,6 @@ helper_scripts/*gcs-bucket-key.json
 containers/evals/privacy/celeba_shadows/
 containers/evals/watermark/watermark_triggers/
 containers/evals/watermark/watermark_triggers_old/
-landseer.*.db
 
 # Model weights
 *.pt

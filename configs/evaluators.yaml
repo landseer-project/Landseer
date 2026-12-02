@@ -61,7 +61,8 @@ evaluators:
   fairness:
     name: fairness
     container:
-      image: ghcr.io/landseer-project/evals/fairness:v4
+      # image: ghcr.io/landseer-project/evals/fairness:v4
+      image: ghcr.io/landseer-project/evals/fairness:v5 #new train/test split to match image count in noop test set
       command: ""
     required_artifacts:
       - test_sensitive.npy
@@ -179,7 +180,7 @@ evaluators:
   privacy:
     name: privacy
     container:
-      image: ghcr.io/landseer-project/evals/privacy:v5
+      image: ghcr.io/landseer-project/evals/privacy:v6
       command: ""
     # Shadow models are built into the image (/app/celeba_shadows, identical to
     # /data/landseer/eval_artifacts/celeba_shadows); requiring a host copy made
