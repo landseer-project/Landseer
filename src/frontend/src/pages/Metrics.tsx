@@ -1,11 +1,24 @@
+import { useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { StatsCard } from '@/components/StatsCard';
-import { getPipelineMetrics, getPipelineDetail } from '@/lib/api';
+import { MetricsExplorer } from '@/components/MetricsExplorer';
+import {
+  getPipelineMetrics,
+  getPipelineDetail,
+  getPipelineConfigs,
+  getPipelineRuns,
+  getRunMetrics,
+} from '@/lib/api';
 import { Loader2 } from 'lucide-react';
+
+// Value of the run dropdown that keeps the original behaviour: show the pipeline
+// the scheduler currently has loaded (or the one named in the URL).
+const LIVE_RUN = '__live__';
 
 function getWorkflowToolsLabel(workflow: {
   workflow_tools_label?: string;
@@ -134,16 +147,69 @@ export function Metrics() {
 
   const resolvedPipelineId = pipelineIdParam || pipelineDetail?.id;
 
-  const { data: metrics, isLoading, isError, isFetching } = useQuery({
+  // Run picker: any run stored in the database can be inspected, not only the
+  // pipeline currently loaded in the scheduler.
+  const [selectedRunId, setSelectedRunId] = useState<string>(LIVE_RUN);
+  const usingRun = selectedRunId !== LIVE_RUN;
+
+  const { data: configsData } = useQuery({
+    queryKey: ['pipeline-configs'],
+    queryFn: getPipelineConfigs,
+    refetchInterval: 30_000,
+  });
+  const { data: runsData, isLoading: runsLoading } = useQuery({
+    queryKey: ['pipeline-runs'],
+    queryFn: () => getPipelineRuns(),
+    refetchInterval: 30_000,
+  });
+  const sortedRuns = useMemo(
+    () =>
+      [...(runsData?.runs ?? [])].sort(
+        (a, b) => (Date.parse(b.created_at || '') || 0) - (Date.parse(a.created_at || '') || 0)
+      ),
+    [runsData]
+  );
+
+  const liveQuery = useQuery({
     queryKey: ['pipeline-metrics', resolvedPipelineId],
     queryFn: () => getPipelineMetrics(resolvedPipelineId!),
-    enabled: !!resolvedPipelineId,
+    enabled: !!resolvedPipelineId && !usingRun,
     refetchInterval: 15_000,
   });
+  const runQuery = useQuery({
+    queryKey: ['run-metrics', selectedRunId],
+    queryFn: () => getRunMetrics(selectedRunId),
+    enabled: usingRun,
+    staleTime: 30_000,
+  });
+  const active = usingRun ? runQuery : liveQuery;
+  const { data: metrics, isLoading, isError, isFetching } = active;
+
+  const runPicker = (
+    <Select value={selectedRunId} onValueChange={setSelectedRunId} disabled={runsLoading}>
+      <SelectTrigger className="w-[360px]">
+        <SelectValue placeholder="Select run" />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={LIVE_RUN}>Current run (live)</SelectItem>
+        {sortedRuns.map((run) => {
+          const name =
+            configsData?.configs.find((c) => c.id === run.pipeline_config_id)?.name ??
+            run.pipeline_config_id;
+          return (
+            <SelectItem key={run.id} value={run.id}>
+              {name} #{run.run_number} · {run.status}
+            </SelectItem>
+          );
+        })}
+      </SelectContent>
+    </Select>
+  );
 
   if (isLoading || (!metrics && !isError)) {
     return (
       <div className="p-6">
+        <div className="mb-4 flex justify-end">{runPicker}</div>
         <div className="animate-pulse space-y-4">
           <div className="h-8 w-48 bg-gray-200 rounded" />
           <div className="grid grid-cols-4 gap-4">
@@ -160,6 +226,7 @@ export function Metrics() {
   if (isError || !metrics) {
     return (
       <div className="p-6">
+        <div className="mb-4 flex justify-end">{runPicker}</div>
         <Card>
           <CardContent className="pt-6">
             <p className="text-red-500">Failed to load metrics</p>
@@ -200,9 +267,12 @@ export function Metrics() {
           <h1 className="text-2xl font-bold">Metrics Dashboard</h1>
           {isFetching && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
         </div>
-        <p className="text-gray-600">
-          {metrics.pipeline_name} · {metrics.workflow_count} combinations
-        </p>
+        <div className="flex items-center gap-4">
+          <p className="text-gray-600">
+            {metrics.pipeline_name} · {metrics.workflow_count} combinations
+          </p>
+          {runPicker}
+        </div>
       </div>
 
       {/* Empty state */}
@@ -254,12 +324,18 @@ export function Metrics() {
         />
       </div>
 
-      <Tabs defaultValue="table" className="space-y-4">
+      <Tabs defaultValue="explorer" className="space-y-4">
         <TabsList>
+          <TabsTrigger value="explorer">Explorer</TabsTrigger>
           <TabsTrigger value="table">Comparison Table</TabsTrigger>
           <TabsTrigger value="heatmap">Heatmap</TabsTrigger>
           <TabsTrigger value="summary">Summary</TabsTrigger>
         </TabsList>
+
+        {/* ── Explorer: filterable, sortable, colour-scaled table ── */}
+        <TabsContent value="explorer">
+          <MetricsExplorer workflows={metrics.workflows} metricNames={metrics.metric_names} />
+        </TabsContent>
 
         {/* ── Comparison Table ── */}
         <TabsContent value="table">

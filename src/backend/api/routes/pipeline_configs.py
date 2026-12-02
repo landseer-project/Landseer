@@ -458,6 +458,7 @@ async def get_pipeline_run_metrics(run_id: str):
             by_workflow: dict = {}
             metric_names: set = set()
             for r in results:
+                evaluator_name = r.evaluation_task.tool_id
                 if r.workflow_id not in by_workflow:
                     by_workflow[r.workflow_id] = {
                         "metrics": {},
@@ -466,18 +467,18 @@ async def get_pipeline_run_metrics(run_id: str):
                         "skipped": []
                     }
                 if r.skipped:
-                    by_workflow[r.workflow_id]["skipped"].append(r.evaluator_name)
+                    by_workflow[r.workflow_id]["skipped"].append(evaluator_name)
                 else:
-                    by_workflow[r.workflow_id]["run"].append(r.evaluator_name)
-                allowed_metrics = _allowed_metrics_for_evaluator(r.evaluator_name)
+                    by_workflow[r.workflow_id]["run"].append(evaluator_name)
+                allowed_metrics = _allowed_metrics_for_evaluator(evaluator_name)
                 for metric_name, value in (r.metrics or {}).items():
                     if allowed_metrics is not None and metric_name not in allowed_metrics:
                         continue
                     wf_bucket = by_workflow[r.workflow_id]
                     existing_source = wf_bucket["metric_sources"].get(metric_name)
-                    if _should_override_metric(existing_source, r.evaluator_name, metric_name):
+                    if _should_override_metric(existing_source, evaluator_name, metric_name):
                         wf_bucket["metrics"][metric_name] = value
-                        wf_bucket["metric_sources"][metric_name] = r.evaluator_name
+                        wf_bucket["metric_sources"][metric_name] = evaluator_name
                     metric_names.add(metric_name)
 
             # Build per-workflow metrics; determine is_baseline from DB task records.
@@ -486,13 +487,13 @@ async def get_pipeline_run_metrics(run_id: str):
             for wf in workflows:
                 non_eval_tasks = [t for t in wf.tasks if t.task_type != "evaluation"]
                 is_baseline = bool(non_eval_tasks) and all(
-                    t.tool_is_baseline for t in non_eval_tasks
+                    t.tool.tool_is_baseline for t in non_eval_tasks
                 )
                 wf_data = by_workflow.get(wf.id, {"metrics": {}, "run": [], "skipped": []})
                 workflow_tools = _workflow_tools_metadata(wf.tasks)
                 all_metrics.append(WorkflowMetrics(
                     workflow_id=wf.id,
-                    workflow_name=wf.name,
+                    workflow_name=wf.id,
                     workflow_tools=workflow_tools["workflow_tools"],
                     workflow_tools_label=workflow_tools["workflow_tools_label"],
                     metrics=wf_data["metrics"],
